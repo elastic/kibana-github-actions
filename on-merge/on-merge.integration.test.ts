@@ -314,6 +314,7 @@ describe('On-Merge Action', () => {
           targetBranches: ['9.0', '9.1'],
           publishStatusCommentOnFailure: true,
           publishStatusCommentOnSuccess: true,
+          autoFixConflicts: expect.any(Function),
         },
       });
 

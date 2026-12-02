@@ -40,6 +40,7 @@ const github_1 = require("@actions/github");
 const os = __importStar(require("os"));
 const path = __importStar(require("path"));
 const backportTargets_1 = require("./backportTargets");
+const fixDependencyConflicts_1 = require("./fixDependencyConflicts");
 const util_1 = require("./util");
 const versions_1 = require("./versions");
 const versionGaps_1 = require("./versionGaps");
@@ -189,6 +190,7 @@ async function runOnMergeAction() {
                     targetBranches: pendingTargets,
                     publishStatusCommentOnFailure: true,
                     publishStatusCommentOnSuccess: true, // TODO this will flip to false once we have backport summaries implemented
+                    autoFixConflicts: (0, fixDependencyConflicts_1.createDependencyConflictFixer)(),
                 },
             });
             stopTailing();

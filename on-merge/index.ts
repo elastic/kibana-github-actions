@@ -4,6 +4,7 @@ import { PullRequestEvent } from '@octokit/webhooks-definitions/schema';
 import * as os from 'os';
 import * as path from 'path';
 import { BACKPORT_LABELS, resolveTargets } from './backportTargets';
+import { createDependencyConflictFixer } from './fixDependencyConflicts';
 import {
   getGithubActionURL,
   getPrBackportData,
@@ -214,6 +215,7 @@ async function runOnMergeAction() {
           targetBranches: pendingTargets,
           publishStatusCommentOnFailure: true,
           publishStatusCommentOnSuccess: true, // TODO this will flip to false once we have backport summaries implemented
+          autoFixConflicts: createDependencyConflictFixer(),
         },
       });
       stopTailing();
