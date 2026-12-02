@@ -111,7 +111,9 @@ const applyVersionChanges = (packageJson, changes) => {
             found = true;
             const [, indent, , current, comma] = match;
             if (!(0, exports.isSameReleaseLine)(current, from)) {
-                return { error: `${name} is ${current} on the target branch, the source commit bumps it from ${from}` };
+                return {
+                    error: `${name} is ${current} on the target branch, the source commit bumps it from ${from}`,
+                };
             }
             lines[i] = `${indent}"${name}": "${to}"${comma}`;
         }
@@ -164,7 +166,14 @@ const createDependencyConflictFixer = (run = runCommand) => async ({ files, dire
         }
         // start from the target branch's lockfile and let pnpm add only what the new versions need
         await run('git', ['checkout', 'HEAD', '--', LOCKFILE], directory);
-        await run('npx', ['--yes', `pnpm@${pnpmVersion}`, 'install', '--lockfile-only', '--ignore-scripts', '--no-frozen-lockfile'], directory);
+        await run('npx', [
+            '--yes',
+            `pnpm@${pnpmVersion}`,
+            'install',
+            '--lockfile-only',
+            '--ignore-scripts',
+            '--no-frozen-lockfile',
+        ], directory);
         await run('git', ['add', PACKAGE_JSON, LOCKFILE], directory);
         const unmerged = await run('git', ['diff', '--name-only', '--diff-filter=U'], directory);
         if (unmerged.trim() !== '') {
