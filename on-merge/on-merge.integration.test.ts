@@ -324,6 +324,79 @@ describe('On-Merge Action', () => {
       process.env = originalEnv;
     });
 
+    it('passes a conflict fixer that leaves conflicts outside dependency files to backport', async () => {
+      mockContext.payload.pull_request.labels = [{ name: 'backport:version' }, { name: 'v9.1.4' }];
+
+      const { main: runOnMergeAction } = require('./index');
+
+      await runOnMergeAction();
+
+      const { autoFixConflicts } = mockBackportRun.mock.calls[0][0].options;
+      const resolved = await autoFixConflicts({
+        files: ['/repo/src/index.ts'],
+        directory: '/repo',
+        logger: { info: jest.fn(), warn: jest.fn() },
+        targetBranch: '9.1',
+      });
+      expect(resolved).toBe(false);
+    });
+
+    it('labels the backport PRs whose dependency conflicts were resolved automatically', async () => {
+      mockContext.payload.pull_request.labels = [
+        { name: 'backport:version' },
+        { name: 'v9.2.0' },
+        { name: 'v9.1.4' },
+        { name: 'v9.0.7' },
+      ];
+      jest.doMock('./fixDependencyConflicts', () => ({
+        ...jest.requireActual('./fixDependencyConflicts'),
+        createDependencyConflictFixer:
+          ({ resolvedBranches }: { resolvedBranches: Set<string> }) =>
+          async ({ targetBranch }: { targetBranch: string }) => {
+            resolvedBranches.add(targetBranch);
+            return true;
+          },
+      }));
+      mockBackportRun.mockImplementationOnce(async ({ options }) => {
+        await options.autoFixConflicts({ files: [], directory: '/repo', logger: {}, targetBranch: '9.1' });
+        return {
+          commits: [],
+          results: [
+            {
+              status: 'success',
+              targetBranch: '9.0',
+              pullRequestUrl: 'https://example.com/1',
+              pullRequestNumber: 1,
+            },
+            {
+              status: 'success',
+              targetBranch: '9.1',
+              pullRequestUrl: 'https://example.com/2',
+              pullRequestNumber: 2,
+            },
+          ],
+        };
+      });
+
+      try {
+        const { main: runOnMergeAction } = require('./index');
+
+        await runOnMergeAction();
+
+        expect(mockOctokit.rest.issues.addLabels).toHaveBeenCalledWith({
+          owner: 'elastic',
+          repo: 'kibana',
+          issue_number: 2,
+          labels: ['dependency-conflicts-auto-resolved'],
+        });
+        expect(mockOctokit.rest.issues.addLabels).not.toHaveBeenCalledWith(
+          expect.objectContaining({ issue_number: 1 }),
+        );
+      } finally {
+        jest.dontMock('./fixDependencyConflicts');
+      }
+    });
+
     it('assigns the approvers of a kibanamachine PR to its backports and to the PR', async () => {
       mockContext.payload.pull_request.user.login = 'kibanamachine';
       mockContext.payload.pull_request.labels = [{ name: 'backport:version' }, { name: 'v9.1.4' }];

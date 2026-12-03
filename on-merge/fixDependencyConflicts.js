@@ -32,93 +32,117 @@ var __importStar = (this && this.__importStar) || (function () {
         return result;
     };
 })();
+var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.createDependencyConflictFixer = exports.applyVersionChanges = exports.isSameReleaseLine = exports.parseVersionChanges = void 0;
-const exec_1 = require("@actions/exec");
+exports.createDependencyConflictFixer = exports.applyVersionChanges = exports.isSameMajorMinor = exports.parseVersionChanges = exports.AUTO_RESOLVED_LABEL = void 0;
+const child_process_1 = require("child_process");
 const fs = __importStar(require("fs"));
 const path = __importStar(require("path"));
-/**
- * Resolves cherry-pick conflicts of dependency bumps (Renovate PRs and alike) the way they are resolved by hand:
- * keep the target branch's package.json and apply only the versions the source commit changed, then regenerate
- * pnpm-lock.yaml from the target branch's lockfile. Any other conflict is left to the backport tool, which fails
- * the branch as before.
- */
+const semver_1 = __importDefault(require("semver"));
+const util_1 = require("util");
+/** Labels backport PRs whose package.json and pnpm-lock.yaml conflicts were resolved by this handler. */
+exports.AUTO_RESOLVED_LABEL = 'dependency-conflicts-auto-resolved';
 const PACKAGE_JSON = 'package.json';
 const LOCKFILE = 'pnpm-lock.yaml';
 const FIXABLE_FILES = new Set([PACKAGE_JSON, LOCKFILE]);
+const COMMAND_TIMEOUT_MS = 5 * 60 * 1000;
+const COMMAND_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
+const PACKAGE_JSON_STRING_ENTRY = /^(\s+)"([^"]+)": "([^"]+)"(,?)$/;
+const execFileAsync = (0, util_1.promisify)(child_process_1.execFile);
 const runCommand = async (command, args, cwd) => {
-    const { exitCode, stdout, stderr } = await (0, exec_1.getExecOutput)(command, args, {
-        cwd,
-        silent: true,
-        ignoreReturnCode: true,
-    });
-    if (exitCode !== 0) {
-        throw new Error(`${command} ${args.join(' ')} exited with ${exitCode}: ${stderr.trim()}`);
+    try {
+        const { stdout } = await execFileAsync(command, args, {
+            cwd,
+            timeout: COMMAND_TIMEOUT_MS,
+            maxBuffer: COMMAND_MAX_BUFFER_BYTES,
+        });
+        return stdout;
     }
-    return stdout;
+    catch (error) {
+        const { killed, stderr } = error;
+        const reason = killed ? `timed out after ${COMMAND_TIMEOUT_MS / 1000}s` : 'failed';
+        throw new Error(`${command} ${args.join(' ')} ${reason}: ${(stderr === null || stderr === void 0 ? void 0 : stderr.trim()) || error.message}`);
+    }
 };
-const DEPENDENCY_LINE = /^([-+])\s+"([^"]+)": "([^"]+)",?$/;
-/** Collects `"name": "version"` lines that a package.json diff changed from one version to another. */
+/**
+ * Splits a package.json diff into dependency version changes and every other changed line.
+ * A name counts as a version change only when each of its removed lines pairs with an added line,
+ * all moving between the same two different versions.
+ */
 const parseVersionChanges = (diff) => {
-    var _a;
+    var _a, _b, _c;
     const removed = new Map();
     const added = new Map();
+    const otherChangedLines = [];
     for (const line of diff.split('\n')) {
-        if (line.startsWith('---') || line.startsWith('+++'))
+        const sign = line[0];
+        if ((sign !== '-' && sign !== '+') || line.startsWith('---') || line.startsWith('+++'))
             continue;
-        const match = DEPENDENCY_LINE.exec(line);
-        if (!match)
+        const match = PACKAGE_JSON_STRING_ENTRY.exec(line.slice(1));
+        if (!match) {
+            otherChangedLines.push(line);
             continue;
-        const [, sign, name, version] = match;
+        }
+        const [, , name, version] = match;
         const bucket = sign === '-' ? removed : added;
         bucket.set(name, [...((_a = bucket.get(name)) !== null && _a !== void 0 ? _a : []), version]);
     }
     const changes = new Map();
-    for (const [name, toVersions] of added) {
-        const fromVersions = removed.get(name);
-        // a name listed more than once (e.g. in dependencies and resolutions) must move between the same two versions
-        if (!fromVersions || new Set(fromVersions).size !== 1 || new Set(toVersions).size !== 1)
+    for (const name of new Set([...removed.keys(), ...added.keys()])) {
+        const fromVersions = (_b = removed.get(name)) !== null && _b !== void 0 ? _b : [];
+        const toVersions = (_c = added.get(name)) !== null && _c !== void 0 ? _c : [];
+        const isVersionChange = fromVersions.length === toVersions.length &&
+            new Set(fromVersions).size === 1 &&
+            new Set(toVersions).size === 1 &&
+            fromVersions[0] !== toVersions[0];
+        if (!isVersionChange) {
+            otherChangedLines.push(...fromVersions.map((version) => `-"${name}": "${version}"`), ...toVersions.map((version) => `+"${name}": "${version}"`));
             continue;
-        changes.set(name, { from: fromVersions[0], to: toVersions[0] });
+        }
+        changes.set(name, { from: fromVersions[0], to: toVersions[0], occurrences: fromVersions.length });
     }
-    return changes;
+    return { changes, otherChangedLines };
 };
 exports.parseVersionChanges = parseVersionChanges;
-const parseVersion = (version) => {
-    const match = /^[~^]?(\d+)\.(\d+)\.(\d+)/.exec(version);
-    return match ? { major: Number(match[1]), minor: Number(match[2]) } : undefined;
+/** A target branch can take the bump only when it is on the major and minor the source commit started from. */
+const isSameMajorMinor = (targetVersion, sourceFromVersion) => {
+    const target = semver_1.default.coerce(targetVersion);
+    const source = semver_1.default.coerce(sourceFromVersion);
+    return !!target && !!source && target.major === source.major && target.minor === source.minor;
 };
-/** A target branch can take the bump only when it is on the same major and minor the source commit started from. */
-const isSameReleaseLine = (current, from) => {
-    const a = parseVersion(current);
-    const b = parseVersion(from);
-    return !!a && !!b && a.major === b.major && a.minor === b.minor;
-};
-exports.isSameReleaseLine = isSameReleaseLine;
-/**
- * Applies the version changes to the target branch's package.json text, keeping everything else as it is.
- * Returns an error message instead when a changed package is missing on the target branch or is on another
- * release line there, because then the backport is a bigger upgrade than the source PR.
- */
+exports.isSameMajorMinor = isSameMajorMinor;
+/** Applies the version changes to the target branch's package.json text, or returns why that branch cannot take them. */
 const applyVersionChanges = (packageJson, changes) => {
     const lines = packageJson.split('\n');
-    for (const [name, { from, to }] of changes) {
-        let found = false;
-        for (let i = 0; i < lines.length; i++) {
-            const match = /^(\s+)"([^"]+)": "([^"]+)"(,?)$/.exec(lines[i]);
-            if (!match || match[2] !== name)
-                continue;
-            found = true;
-            const [, indent, , current, comma] = match;
-            if (!(0, exports.isSameReleaseLine)(current, from)) {
+    for (const [name, { from, to, occurrences }] of changes) {
+        const matches = lines.flatMap((line, index) => {
+            const match = PACKAGE_JSON_STRING_ENTRY.exec(line);
+            return match && match[2] === name
+                ? [{ index, indent: match[1], current: match[3], comma: match[4] }]
+                : [];
+        });
+        if (matches.length === 0) {
+            return { error: `${name} is not in the target branch's ${PACKAGE_JSON}` };
+        }
+        if (matches.length !== occurrences) {
+            return {
+                error: `${name} appears ${matches.length} times on the target branch, the source commit changes it ${occurrences} times`,
+            };
+        }
+        for (const { index, indent, current, comma } of matches) {
+            if (!(0, exports.isSameMajorMinor)(current, from)) {
                 return {
                     error: `${name} is ${current} on the target branch, the source commit bumps it from ${from}`,
                 };
             }
-            lines[i] = `${indent}"${name}": "${to}"${comma}`;
-        }
-        if (!found) {
-            return { error: `${name} is not in the target branch's ${PACKAGE_JSON}` };
+            const currentVersion = semver_1.default.coerce(current);
+            const toVersion = semver_1.default.coerce(to);
+            if (!currentVersion || !toVersion || semver_1.default.gte(currentVersion, toVersion)) {
+                return { error: `${name} is already ${current} on the target branch, at or above ${to}` };
+            }
+            lines[index] = `${indent}"${name}": "${to}"${comma}`;
         }
     }
     return { content: lines.join('\n') };
@@ -129,42 +153,54 @@ const getPnpmVersion = (packageJson) => {
     const { packageManager } = JSON.parse(packageJson);
     return (_a = /^pnpm@(\d+\.\d+\.\d+)/.exec(packageManager !== null && packageManager !== void 0 ? packageManager : '')) === null || _a === void 0 ? void 0 : _a[1];
 };
-const CONFLICT_MARKER = /^(<<<<<<<|=======|>>>>>>>)( |$)/m;
-const createDependencyConflictFixer = (run = runCommand) => async ({ files, directory, logger, targetBranch }) => {
-    const relativeFiles = files.map((file) => path.relative(directory, file));
-    const unfixable = relativeFiles.filter((file) => !FIXABLE_FILES.has(file));
-    if (unfixable.length > 0) {
-        logger.info(`[AUTOFIX] ${targetBranch}: not a dependency-only conflict (${unfixable.join(', ')}), skipping`);
+/**
+ * Resolves cherry-pick conflicts limited to the root package.json and pnpm-lock.yaml by applying the source commit's
+ * version changes to the target branch's files; returns false for anything else.
+ */
+const createDependencyConflictFixer = ({ resolvedBranches, run = runCommand, }) => async ({ files, directory, logger, targetBranch }) => {
+    const log = (message) => logger.info(`[AUTOFIX] ${targetBranch}: ${message}`);
+    // backport's list only has files with conflict markers, so it can rule a conflict out but not in
+    const listedUnfixable = files
+        .map((file) => path.relative(directory, file))
+        .filter((file) => !FIXABLE_FILES.has(file));
+    if (listedUnfixable.length > 0) {
+        log(`not a dependency-only conflict (${listedUnfixable.join(', ')})`);
         return false;
     }
     try {
+        const unmergedFiles = async () => (await run('git', ['diff', '--name-only', '--diff-filter=U'], directory)).split('\n').filter(Boolean);
+        const conflicted = await unmergedFiles();
+        const unfixable = conflicted.filter((file) => !FIXABLE_FILES.has(file));
+        if (conflicted.length === 0 || unfixable.length > 0) {
+            log(`not a dependency-only conflict (${unfixable.join(', ') || 'no unmerged files'})`);
+            return false;
+        }
+        const sourceDiff = await run('git', ['diff', 'CHERRY_PICK_HEAD^', 'CHERRY_PICK_HEAD', '--', PACKAGE_JSON], directory);
+        const { changes, otherChangedLines } = (0, exports.parseVersionChanges)(sourceDiff);
+        if (changes.size === 0) {
+            log(`the source commit changes no dependency versions in ${PACKAGE_JSON}`);
+            return false;
+        }
         const packageJsonPath = path.join(directory, PACKAGE_JSON);
-        if (relativeFiles.includes(PACKAGE_JSON)) {
-            const diff = await run('git', ['diff', 'CHERRY_PICK_HEAD^', 'CHERRY_PICK_HEAD', '--', PACKAGE_JSON], directory);
-            const changes = (0, exports.parseVersionChanges)(diff);
-            if (changes.size === 0) {
-                logger.info(`[AUTOFIX] ${targetBranch}: the source commit changes no dependency versions in ${PACKAGE_JSON}`);
+        if (conflicted.includes(PACKAGE_JSON)) {
+            if (otherChangedLines.length > 0) {
+                log(`the source commit changes more than dependency versions in ${PACKAGE_JSON}: ${otherChangedLines[0].trim()}`);
                 return false;
             }
-            const targetPackageJson = await run('git', ['show', `HEAD:${PACKAGE_JSON}`], directory);
-            const result = (0, exports.applyVersionChanges)(targetPackageJson, changes);
+            const result = (0, exports.applyVersionChanges)(await run('git', ['show', `HEAD:${PACKAGE_JSON}`], directory), changes);
             if ('error' in result) {
-                logger.info(`[AUTOFIX] ${targetBranch}: ${result.error}`);
+                log(result.error);
                 return false;
             }
             fs.writeFileSync(packageJsonPath, result.content);
         }
-        const packageJson = fs.readFileSync(packageJsonPath, 'utf8');
-        if (CONFLICT_MARKER.test(packageJson)) {
-            logger.info(`[AUTOFIX] ${targetBranch}: ${PACKAGE_JSON} still has conflict markers`);
-            return false;
-        }
-        const pnpmVersion = getPnpmVersion(packageJson);
+        const pnpmVersion = getPnpmVersion(fs.readFileSync(packageJsonPath, 'utf8'));
         if (!pnpmVersion) {
-            logger.info(`[AUTOFIX] ${targetBranch}: no pnpm version in packageManager`);
+            log('no pnpm version in packageManager');
             return false;
         }
-        // start from the target branch's lockfile and let pnpm add only what the new versions need
+        // start from the target branch's lockfile and let pnpm add only what the new versions need;
+        // pnpm freezes the lockfile when CI=true, hence --no-frozen-lockfile
         await run('git', ['checkout', 'HEAD', '--', LOCKFILE], directory);
         await run('npx', [
             '--yes',
@@ -175,12 +211,19 @@ const createDependencyConflictFixer = (run = runCommand) => async ({ files, dire
             '--no-frozen-lockfile',
         ], directory);
         await run('git', ['add', PACKAGE_JSON, LOCKFILE], directory);
-        const unmerged = await run('git', ['diff', '--name-only', '--diff-filter=U'], directory);
-        if (unmerged.trim() !== '') {
-            logger.info(`[AUTOFIX] ${targetBranch}: files still unmerged: ${unmerged.trim()}`);
+        const stillUnmerged = await unmergedFiles();
+        if (stillUnmerged.length > 0) {
+            log(`files still unmerged: ${stillUnmerged.join(', ')}`);
             return false;
         }
-        logger.info(`[AUTOFIX] ${targetBranch}: resolved ${relativeFiles.join(', ')}`);
+        // backport would commit nothing and report "No commits between", hiding that the branch already has the change
+        const stagedChanges = await run('git', ['diff', '--cached', '--name-only', 'HEAD'], directory);
+        if (stagedChanges.trim() === '') {
+            log('the target branch already has these changes');
+            return false;
+        }
+        resolvedBranches.add(targetBranch);
+        log(`resolved ${conflicted.join(', ')}`);
         return true;
     }
     catch (error) {
