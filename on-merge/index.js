@@ -40,6 +40,7 @@ const github_1 = require("@actions/github");
 const os = __importStar(require("os"));
 const path = __importStar(require("path"));
 const backportTargets_1 = require("./backportTargets");
+const fixDependencyConflicts_1 = require("./fixDependencyConflicts");
 const util_1 = require("./util");
 const versions_1 = require("./versions");
 const versionGaps_1 = require("./versionGaps");
@@ -170,6 +171,7 @@ async function runOnMergeAction() {
         const logFilePath = path.join(os.tmpdir(), `backport-${pullRequest.number}.log`);
         core.info(`[BACKPORT-RUN] Log file: ${logFilePath}`);
         const stopTailing = (0, util_1.tailFileToActions)({ filePath: logFilePath, logger: core });
+        const autoResolvedBranches = new Set();
         try {
             // backport is ESM-only, so it has to be loaded with a native dynamic import
             const { backportRun } = await import('backport');
@@ -189,9 +191,19 @@ async function runOnMergeAction() {
                     targetBranches: pendingTargets,
                     publishStatusCommentOnFailure: true,
                     publishStatusCommentOnSuccess: true, // TODO this will flip to false once we have backport summaries implemented
+                    autoFixConflicts: (0, fixDependencyConflicts_1.createDependencyConflictFixer)({ resolvedBranches: autoResolvedBranches }),
                 },
             });
             stopTailing();
+            for (const result of results) {
+                if (result.status !== 'success' || !autoResolvedBranches.has(result.targetBranch))
+                    continue;
+                await githubWrapper
+                    .addLabels({ number: result.pullRequestNumber, labels: [] }, [fixDependencyConflicts_1.AUTO_RESOLVED_LABEL])
+                    .catch((error) => {
+                    core.warning(`[AUTOFIX] Failed to label backport PR #${result.pullRequestNumber}: ${error.message}`);
+                });
+            }
             const failures = results.filter((result) => result.status === 'error');
             core.info(`[BACKPORT-RUN] Backport completed: ${results.length - failures.length} succeeded, ${failures.length} failed`);
             const conflictedBranches = failures
