@@ -4,6 +4,9 @@ inputs:
   github_token:
     description: An oauth token that will be used to create backport pull requests and perform other operations
     required: true
+outputs:
+  conflicted_branches:
+    description: JSON array of the target branches whose backport failed because of merge conflicts
 runs:
   using: 'node24'
   main: 'index.js'
