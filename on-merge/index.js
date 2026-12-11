@@ -194,6 +194,10 @@ async function runOnMergeAction() {
             stopTailing();
             const failures = results.filter((result) => result.status === 'error');
             core.info(`[BACKPORT-RUN] Backport completed: ${results.length - failures.length} succeeded, ${failures.length} failed`);
+            const conflictedBranches = failures
+                .filter((failure) => failure.errorCode === 'merge-conflict-exception' && failure.targetBranch)
+                .map((failure) => failure.targetBranch);
+            core.setOutput('conflicted_branches', JSON.stringify(conflictedBranches));
             if (failures.length > 0 || results.length === 0) {
                 throw new Error(failures.length > 0
                     ? failures
