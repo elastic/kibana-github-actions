@@ -234,8 +234,9 @@ async function runOnMergeAction() {
                     core.info(`[BACKPORT-LABEL] Skipping PR data entry without sourcePullRequest`);
                     continue;
                 }
-                core.info(`[BACKPORT-LABEL] Adding label v${prPackageVersion} to source PR #${pr.sourcePullRequest}`);
-                await githubWrapper.addLabels(pr.sourcePullRequest, [`v${prPackageVersion}`]);
+                const { number } = pr.sourcePullRequest;
+                core.info(`[BACKPORT-LABEL] Adding label v${prPackageVersion} to source PR #${number}`);
+                await githubWrapper.addLabels({ number }, [`v${prPackageVersion}`]);
             }
             core.info('[SUCCESS] Backport labeling completed');
         }

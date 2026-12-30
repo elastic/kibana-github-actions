@@ -270,9 +270,10 @@ async function runOnMergeAction() {
           continue;
         }
 
-        core.info(`[BACKPORT-LABEL] Adding label v${prPackageVersion} to source PR #${pr.sourcePullRequest}`);
+        const { number } = pr.sourcePullRequest;
+        core.info(`[BACKPORT-LABEL] Adding label v${prPackageVersion} to source PR #${number}`);
         await githubWrapper.addLabels(
-          pr.sourcePullRequest as any,
+          { number },
           [`v${prPackageVersion}`], // TODO switch this to use getVersionLabel when it's appropriate to increment patch versions after BCs
         );
       }
