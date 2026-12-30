@@ -66,7 +66,7 @@ class GithubWrapper {
             labels,
         });
         for (const label of labels) {
-            if (!issue.labels.find((l) => l.name === label)) {
+            if (issue.labels && !issue.labels.some((l) => l.name === label)) {
                 issue.labels.push({ name: label });
             }
         }

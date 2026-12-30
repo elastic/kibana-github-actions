@@ -479,14 +479,12 @@ describe('On-Merge Action', () => {
       mockContext.payload.pull_request.labels = [{ name: 'backport' }];
     });
 
-    it('should add version labels to original PR when backport PR has source data', async () => {
-      // Setup: backport PR with source PR data in body
-      const backportData = [
-        {
-          sourcePullRequest: { number: 11111, labels: [] },
-          sha: 'abc123',
-        },
-      ];
+    it.each([
+      { scenario: 'one source with labels', sources: [{ number: 11111, labels: [] }] },
+      { scenario: 'one source without labels', sources: [{ number: 11111 }] },
+      { scenario: 'multiple sources without labels', sources: [{ number: 11111 }, { number: 22222 }] },
+    ])('adds the version label to each source PR for $scenario', async ({ sources }) => {
+      const backportData = sources.map((sourcePullRequest) => ({ sourcePullRequest }));
 
       mockContext.payload.pull_request.body = `Some PR description
 <!--BACKPORT ${JSON.stringify(backportData)} BACKPORT-->`;
@@ -505,13 +503,15 @@ describe('On-Merge Action', () => {
 
       await runOnMergeAction();
 
-      // Verify: should add version label to original PR
-      expect(mockOctokit.rest.issues.addLabels).toHaveBeenCalledWith({
-        owner: 'elastic',
-        repo: 'kibana',
-        issue_number: 11111,
-        labels: ['v9.1.4'],
-      });
+      expect(mockOctokit.rest.issues.addLabels).toHaveBeenCalledTimes(sources.length);
+      for (const { number } of sources) {
+        expect(mockOctokit.rest.issues.addLabels).toHaveBeenCalledWith({
+          owner: 'elastic',
+          repo: 'kibana',
+          issue_number: number,
+          labels: ['v9.1.4'],
+        });
+      }
     });
 
     it('should skip processing when backport PR has no source data', async () => {

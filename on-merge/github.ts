@@ -41,7 +41,7 @@ export class GithubWrapper {
     return content;
   }
 
-  async addLabels(issue: HasNumber & HasLabels, labels: string[]) {
+  async addLabels(issue: HasNumber & Partial<HasLabels>, labels: string[]) {
     core.info(`[GH-API] Adding labels to issue #${issue.number}: ${labels.join(', ')}`);
     const response = await this.github.issues.addLabels({
       owner: this.owner,
@@ -50,8 +50,8 @@ export class GithubWrapper {
       labels,
     });
     for (const label of labels) {
-      if (!issue.labels.find((l) => l.name === label)) {
-        issue.labels.push({ name: label } as any);
+      if (issue.labels && !issue.labels.some((l) => l.name === label)) {
+        issue.labels.push({ name: label });
       }
     }
     core.info(`[GH-API] Labels added successfully to issue #${issue.number}`);
