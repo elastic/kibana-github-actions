@@ -4,6 +4,7 @@ import { PullRequestEvent } from '@octokit/webhooks-definitions/schema';
 import * as os from 'os';
 import * as path from 'path';
 import { BACKPORT_LABELS, resolveTargets } from './backportTargets';
+import { AUTO_RESOLVED_LABEL, createDependencyConflictFixer } from './fixDependencyConflicts';
 import {
   getGithubActionURL,
   getPrBackportData,
@@ -195,6 +196,7 @@ async function runOnMergeAction() {
     const logFilePath = path.join(os.tmpdir(), `backport-${pullRequest.number}.log`);
     core.info(`[BACKPORT-RUN] Log file: ${logFilePath}`);
     const stopTailing = tailFileToActions({ filePath: logFilePath, logger: core });
+    const autoResolvedBranches = new Set<string>();
     try {
       // backport is ESM-only, so it has to be loaded with a native dynamic import
       const { backportRun } = await import('backport');
@@ -214,9 +216,20 @@ async function runOnMergeAction() {
           targetBranches: pendingTargets,
           publishStatusCommentOnFailure: true,
           publishStatusCommentOnSuccess: true, // TODO this will flip to false once we have backport summaries implemented
+          autoFixConflicts: createDependencyConflictFixer({ resolvedBranches: autoResolvedBranches }),
         },
       });
       stopTailing();
+      for (const result of results) {
+        if (result.status !== 'success' || !autoResolvedBranches.has(result.targetBranch)) continue;
+        await githubWrapper
+          .addLabels({ number: result.pullRequestNumber, labels: [] }, [AUTO_RESOLVED_LABEL])
+          .catch((error) => {
+            core.warning(
+              `[AUTOFIX] Failed to label backport PR #${result.pullRequestNumber}: ${error.message}`,
+            );
+          });
+      }
       const failures = results.filter((result) => result.status === 'error');
       core.info(
         `[BACKPORT-RUN] Backport completed: ${results.length - failures.length} succeeded, ${
